@@ -62,6 +62,25 @@
     imp: {target: null, busy: false, status: '', file: '', rows: null, error: '', paste: false, filter: ''}};
   let audio = null, audioToken = 0, toastTimer, lastHtml = '', memo = null, cloudReady = false;
   const app = document.getElementById('app');
+  // Only foreground, recently-interactive study sessions count; ambient home time never does.
+  let studyMark=null,lastStudyInput=0;
+  const studyVisible=()=>!document.hidden&&ui.page==='study'&&['learn','quiz','repair'].includes(state.session?.phase);
+  function tickStudy(now=Date.now()){
+    let changed=false;
+    if(studyMark!==null){
+      changed=C.recordStudyTime(state,studyMark,Math.min(now,lastStudyInput+75000));
+    }
+    studyMark=studyVisible()&&now<lastStudyInput+75000?now:null;
+    return changed;
+  }
+  for(const type of ['pointerdown','keydown','wheel']){
+    document.addEventListener(type,()=>{
+      const now=Date.now();
+      if(tickStudy(now))persist();
+      lastStudyInput=now;
+      if(studyVisible())studyMark=now;
+    },{passive:true});
+  }
   const track = () => state.settings.track;
   function persist() {
     memo = null;
@@ -216,7 +235,7 @@
   }
 
   // ---- Layout -----------------------------------------------------------------------
-  const NAV = [['home', 'home', '今日', '今日学习'], ['lists', 'layers', '词表', '词表'], ['review', 'review', '复习', '到期复习'], ['mistakes', 'star', '错词', '错词本'], ['import', 'upload', '导入', '导入生词'], ['settings', 'settings', '设置', '设置']];
+  const NAV = [['home', 'home', '今日', '今日学习'], ['lists', 'layers', '词表', '词表'], ['review', 'review', '复习', '到期复习'], ['mistakes', 'star', '错词', '错词本'], ['import', 'upload', '导入', '导入生词'], ['weekly', 'calendar', '周报', '学习周报'], ['settings', 'settings', '设置', '设置']];
   function activeNav() {
     if (ui.page === 'detail') return 'lists';
     if (ui.page !== 'study') return ui.page;
@@ -250,7 +269,7 @@
     if (track() === 'listening' && TRACK.listening.lists.length) return listeningHome();
     const t = track(), T = TRACK[t], d = derived(t), s = state.session, ongoing = s && s.phase !== 'done' && s.track === t;
     const n = streak();
-    const head = pageHead(t === 'reading' ? '今天，把阅读词汇想起来。' : '今天，把听力词汇听写出来。', `${greeting()} · ${todayText()} · 学习第 ${plannedDay()} 天`, `${T.title} · ${T.en}`, n ? `<span class="streak">${icon('flame')}连续 ${n} 天</span>` : '');
+    const head = pageHead(t === 'reading' ? '今天，把阅读词汇想起来。' : '今天，把听力词汇听写出来。', `${greeting()} · ${todayText()} · 学习第 ${plannedDay()} 天`, `${T.title} · ${T.en}`, weekLink(n));
     const l = nextList(t), queued = state.queue[t].length, mix = state.settings.mix[t];
     const hero = l ? homeHero(l, ongoing ? s : null) : emptyBook(queued);
     const due = d.due.length, nextShort = d.pendingShort[0];
@@ -299,7 +318,7 @@
   }
   function listeningHome() {
     const d = derived('listening'), s = state.session, ongoing = s && s.phase !== 'done' && s.track === 'listening', info = planInfo(), n = streak();
-    const head = pageHead('今天，把听力词汇听写出来。', `${greeting()} · ${todayText()}${info ? ` · 大循环表第 ${Math.min(info.dayNo, info.days)} / ${info.days} 天` : ''}`, '听力词汇 · 9988 雅思听力真题答案词汇', n ? `<span class="streak">${icon('flame')}连续 ${n} 天</span>` : '');
+    const head = pageHead('今天，把听力词汇听写出来。', `${greeting()} · ${todayText()}${info ? ` · 大循环表第 ${Math.min(info.dayNo, info.days)} / ${info.days} 天` : ''}`, '听力词汇 · 9988 雅思听力真题答案词汇', weekLink(n));
     const plan = state.settings.plan;
     const hero = !plan.days ? homeHero(nextList('listening'), ongoing ? s : null) : info ? planHero(info, ongoing ? s : null) : planPicker();
     const today = info && info.dayNo <= info.days ? dayTasks(info, Math.max(1, info.dayNo)) : [];
@@ -926,9 +945,42 @@
   }
 
   // ---- Render & actions ---------------------------------------------------------------------
-  const PAGES = {home, lists: listsPage, detail, study, review: reviewPage, mistakes: mistakesPage, import: importPage, settings};
+  const weekView = {};
+  function weekLink(n) {
+    const badge = n ? `<span class="streak">${icon('flame')}连续 ${n} 天</span>` : '';
+    return `<div class="week-link">${badge}${btn(icon('calendar')+'学习周报', 'nav', 'data-page="weekly"', 'secondary small')}</div>`;
+  }
+  function weeklyPage() {
+    shell(pageHead('学习周报', '周一至周日 · 北京时间 · 阅读与听力', 'WEEKLY REVIEW',
+      btn('返回今日', 'nav', 'data-page="home"', 'secondary small')) + '<div class="week-report"></div>');
+    window.StudyWeek.mount(app.querySelector('.week-report'), {
+      escape: esc, view: weekView,
+      read(offset) {
+        const words = [];
+        for (const [id, p] of Object.entries(state.words)) {
+          const w = getWord(id);
+          if (!w) continue;
+          const pair = w.pair;
+          words.push({id, source: '', group: pair ? 'pairs' : w.track, track: w.track,
+            word: pair ? pair.a.word + ' ↔ ' + pair.b.word : w.word,
+            meaning: pair ? pair.a.meaning + ' · ' + pair.b.meaning : w.meaning,
+            deck: pair ? '听力配对' : w.track === 'reading' ? '阅读' : '听写',
+            first: p.firstLearnedReportOn || p.firstLearnedOn,
+            remembered: p.lastLongTermSuccessDate, lapse: p.lastLapseDate});
+        }
+        return window.StudyWeek.build({today: C.studyDay(), offset, words,
+          log: state.studyLog || {}, activity: date => state.activity[date] > 0});
+      },
+      practice(group) {
+        const ids = group.map(item => item.id).filter(id => getWord(id));
+        if (ids.length) launch(withMode(C.makeSession('mistakes', group[0].track, null, 0, ids, 'learn'), ids));
+      }
+    });
+  }
+  const PAGES = {home, weekly: weeklyPage, lists: listsPage, detail, study, review: reviewPage, mistakes: mistakesPage, import: importPage, settings};
   function applyTheme() { const t = state.settings.theme; if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; }
   function render() {
+    if (tickStudy()) persist();
     memo = null;
     (PAGES[ui.page] || home)();
     afterRender();
@@ -1048,7 +1100,9 @@
     switch (a) {
       case 'speak': speak(id, {side: el.dataset.side || null}); return;
       case 'speak-slow': speak(id, {slow: true}); return;
-      case 'nav': go(el.dataset.page); return;
+      case 'nav':
+        if (el.dataset.page === 'weekly' && ui.page !== 'study') weekView.offset = 0;
+        go(el.dataset.page); return;
       case 'track': {
         const k = el.dataset.track; if (!TRACK[k] || k === track()) return;
         state.settings.track = k; if (!ui.imp.rows) ui.imp.target = null;
@@ -1220,7 +1274,18 @@
     const optionsOpen = s.phase === 'quiz' && s.selected === null && (s.track === 'reading' ? s.recalled : s.spellOk !== null);
     if (/^[1-4]$/.test(e.key) && optionsOpen) app.querySelectorAll('[data-action="answer"]')[Number(e.key) - 1]?.click();
   });
-  window.addEventListener('pagehide', () => { recordVisible(); persist(); Cloud?.flush(); stopAudio(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (tickStudy()) persist();
+      studyMark = null; lastStudyInput = 0;
+      Cloud?.flush();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    tickStudy(); studyMark = null; lastStudyInput = 0;
+    recordVisible(); persist(); Cloud?.flush(); stopAudio();
+  });
+  setInterval(() => { if (studyVisible() && tickStudy()) persist(); }, 15000);
   setInterval(() => { if (!document.hidden && ['home', 'review'].includes(ui.page) && !['search', 'nb-search'].includes(document.activeElement?.id) && !document.querySelector('.modal-backdrop')) render(); }, 30000);
   window.addEventListener('storage', e => {
     if (e.key !== KEY || !e.newValue) return;

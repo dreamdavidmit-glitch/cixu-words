@@ -1,5 +1,6 @@
 (function (root) {
   'use strict';
+  const Week = typeof module !== 'undefined' && module.exports ? require('./weekly.js') : root.StudyWeek;
   // State version 2 adds tracks (reading / listening), imported words and the
   // per-list mixing record. Version 1 backups are migrated on load.
   const VERSION = 2;
@@ -31,7 +32,7 @@
       plan: {days: 30, start: null}, slowMs: 5000};
   }
   function fresh() {
-    return {version: VERSION, startDate: day(), words: {}, lists: {}, activity: {}, settings: defaultSettings(), session: null,
+    return {version: VERSION, startDate: day(), words: {}, lists: {}, activity: {}, studyLog: {}, settings: defaultSettings(), session: null,
       custom: {}, imported: {reading: {}, listening: {}}, queue: {reading: [], listening: []}, mix: {}, hard: {}};
   }
   // 难点词汇 (the 9988 method): words misspelt, or not started promptly after
@@ -66,13 +67,36 @@
   }
   function learned(state, id) { return (state.words[id]?.attempts || 0) > 0; }
   function touch(state, today = day()) { state.activity[today] = (state.activity[today] || 0) + 1; }
+  function studyDay(now=Date.now()){return new Date(now+8*3600000).toISOString().slice(0,10);}
+  function dayStudy(state,d){
+    const records=(state.studyLog||={});
+    if(!records[d]){
+      const days=Object.keys(records).sort();
+      while(days.length>=400)delete records[days.shift()];
+      Week?.trim(records, d);
+      records[d]={attempts:0,correct:0,activeMs:0};
+    }
+    return records[d];
+  }
+  function recordStudyTime(state,start,end){
+    if(!validStamp(start)||!validStamp(end)||end<=start)return false;
+    const limit=86400000,offset=8*3600000;
+    start=Math.max(start,end-90000);
+    while(start<end){
+      const boundary=(Math.floor((start+offset)/limit)+1)*limit-offset;
+      const to=Math.min(end,boundary),entry=dayStudy(state,studyDay(start));
+      entry.activeMs=Math.min(limit,entry.activeMs+(to-start));
+      start=to;
+    }
+    return true;
+  }
   function see(state, id, now = Date.now()) {
     if (!validStamp(now)) throw new Error('无效的学习时间');
     const w = wordState(state, id);
     w.seen = true; w.lastSeenAt = now;
     // Looking at the meaning again restarts an outstanding short-delay check.
     if (w.delayedDueAt !== null) w.delayedDueAt = Math.max(w.delayedDueAt, now + SHORT_DELAY_MS);
-    touch(state, day(new Date(now)));
+    touch(state, studyDay(now));
   }
   function answer(state, id, right, today = day(), now = Date.now()) {
     if (!validDay(today)) throw new Error('无效的复习日期');
@@ -82,7 +106,17 @@
     const previouslyDue = validDay(w.due) && w.due <= today;
     const timeSinceMeaning = w.lastSeenAt === null ? null : now - w.lastSeenAt;
     const shortCheckReady = w.delayedDueAt !== null && now >= w.delayedDueAt && timeSinceMeaning !== null && timeSinceMeaning >= SHORT_DELAY_MS;
+    const s = state.session;
+    if (right && !w.correct && s?.track === 'reading' && s.kind === 'group' && s.primaryIds.includes(id)) {
+      w.firstLearnedReportOn = studyDay(now);
+    }
     w.attempts++; w.correct += right ? 1 : 0; w.wrong += right ? 0 : 1;
+    const daily=dayStudy(state,studyDay(now));
+    if (daily.attempts < 20000) {
+      daily.attempts++;
+      if (right) daily.correct++;
+      else Week?.miss(daily, '', id);
+    }
     if (!right) {
       // Penalize a lapse once per calendar day, not on every retry.
       if (w.lastLapseDate !== today) {
@@ -122,7 +156,7 @@
       }
     }
     w.lastReviewed = today;
-    touch(state, today);
+    touch(state, studyDay(now));
     return reviewInfo(state, id, today, now);
   }
   // A word the learner reports as unknown from real reading/listening is a
@@ -408,6 +442,10 @@
       n.longTermSuccesses = Number.isSafeInteger(w.longTermSuccesses) && w.longTermSuccesses >= 0 ? Math.min(1000000, w.longTermSuccesses) : 0;
       n.lastLongTermSuccessDate = validDay(w.lastLongTermSuccessDate) ? w.lastLongTermSuccessDate : null;
       n.spellWrong = Number.isSafeInteger(w.spellWrong) && w.spellWrong >= 0 ? Math.min(1000000, w.spellWrong) : 0;
+      if (n.correct > 0 && trackOf.get(id) === 'reading') {
+        if (validDay(w.firstLearnedOn)) n.firstLearnedOn = w.firstLearnedOn;
+        if (validDay(w.firstLearnedReportOn)) n.firstLearnedReportOn = w.firstLearnedReportOn;
+      }
     }
     for (const [key, meta] of catalog.lists) {
       const l = raw.lists[key]; if (!l || typeof l !== 'object') continue;
@@ -416,6 +454,15 @@
       for (const k of ['bestScore','lastScore']) n[k] = Number.isFinite(l[k]) && l[k] >= 0 && l[k] <= 100 ? l[k] : null;
     }
     for (const [d, v] of Object.entries(raw.activity || {})) if (validDay(d) && Number.isSafeInteger(v) && v >= 0) result.activity[d] = v;
+    for(const d of Object.keys(raw.studyLog||{}).filter(validDay).sort().slice(-400)){
+      const entry=raw.studyLog[d];if(!entry||typeof entry!=='object')continue;
+      const count=(v,max)=>Number.isSafeInteger(v)&&v>=0?Math.min(max,v):0;
+      const attempts=count(entry.attempts,20000),correct=count(entry.correct,attempts),activeMs=count(entry.activeMs,86400000);
+      if (attempts || activeMs) {
+        const dayLog = result.studyLog[d] = {attempts, correct, activeMs};
+        Week?.restore(dayLog, entry.misses, (source, id) => source === '' && known(id));
+      }
+    }
     const st = raw.settings || {}, set = result.settings;
     if (RATES.includes(st.rate)) set.rate = st.rate;
     if (TRACKS.includes(st.track)) set.track = st.track;
@@ -465,7 +512,7 @@
     }
     return result;
   }
-  const api = {VERSION, SCHEDULER_VERSION, SHORT_DELAY_MS, LONG_TERM_GAP_MS, TRACKS, MIX_COUNTS, RATES, PLAN_DAYS, SLOW_MS, day, addDays, validDay, daysBetween, fresh, defaultSettings, listState, wordState, learned, see, answer, relapse, reviewInfo, isDue, reviewQueue, shuffle, overlap, choices, pickOld, makeSession, beginQuiz, retry, spell, submit, giveUp, submitBoard, nextQuestion, finish, markHard, clearHard, customId, pendingMix, addImports, removeImport, normSpelling, spellingVariants, checkSpelling, spellingDiff, validate};
+  const api = {VERSION, SCHEDULER_VERSION, SHORT_DELAY_MS, LONG_TERM_GAP_MS, TRACKS, MIX_COUNTS, RATES, PLAN_DAYS, SLOW_MS, day, studyDay, recordStudyTime, addDays, validDay, daysBetween, fresh, defaultSettings, listState, wordState, learned, see, answer, relapse, reviewInfo, isDue, reviewQueue, shuffle, overlap, choices, pickOld, makeSession, beginQuiz, retry, spell, submit, giveUp, submitBoard, nextQuestion, finish, markHard, clearHard, customId, pendingMix, addImports, removeImport, normSpelling, spellingVariants, checkSpelling, spellingDiff, validate};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.LearningCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
