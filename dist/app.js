@@ -3,7 +3,7 @@
   const C = window.LearningCore, Importer = window.WordImporter, Cloud = window.CloudProgress;
   const KEY = 'reading30.progress.v1';
   const ASSET_V = '20261102';
-  const AUDIO_V = '20261030-emma';
+  const AUDIO_V = 'us-20261219-1';
   const LISTEN_AUDIO_V = window.LISTENING?.meta?.audio || 'gb3';
   const pad2 = n => String(n).padStart(2, '0');
   const esc = value => String(value ?? '').replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
@@ -201,7 +201,7 @@
     };
     const spoken = part ? w.pair[part].word.replace(/…|\.\.\./g, ' ') : w.say || w.sourceWord || w.word;
     const sources = [];
-    if (byId.has(id)) sources.push(`audio/${encodeURIComponent(id)}${part ? '-' + part : ''}.mp3?v=${id === '16-D24' ? 'occasion-us1' : uk ? LISTEN_AUDIO_V : AUDIO_V}`);
+    if (byId.has(id)) sources.push(`audio/${encodeURIComponent(id)}${part ? '-' + part : ''}.mp3?v=${uk ? LISTEN_AUDIO_V : AUDIO_V}`);
     if (state.settings.onlineAudio && navigator.onLine !== false && !/\d/.test(spoken)) sources.push(`https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(spoken)}&type=${uk ? 1 : 2}`);
     for (const src of sources) {
       try {

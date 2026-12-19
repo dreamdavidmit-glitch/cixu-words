@@ -23,3 +23,9 @@
 阅读释义以 [ECDICT](https://github.com/skywind3000/ECDICT) 为基础整理，许可信息见 [`dist/ECDICT-LICENSE.txt`](dist/ECDICT-LICENSE.txt)。听力词汇根据用户提供的学习资料整理；本仓库不包含原始 PDF。
 
 更完整的操作说明见 [使用说明.md](使用说明.md)。
+
+## 阅读发音与发布
+
+阅读词表采用 Piper en_US-lessac-medium 合成的美式英语录音。词表中的 3,000 个词与录音按词条 ID 对应。听力和同义替换继续使用原有英音。
+
+发布前先在暂存目录运行 `python3 pronunciation/install.py dist`，再发布 `dist`。GitHub Pages 工作流会自动执行这一步。直接双击本地网页也需要先运行一次。录音包按每两本 List 一组存放，安装时先核对词表、数量和校验值。脚本仅写入阅读录音，不改动学习进度。更新录音时请同步更新 app.js 的 AUDIO_V 和 index.html 的脚本版本。

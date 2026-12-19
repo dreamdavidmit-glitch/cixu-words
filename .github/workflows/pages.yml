@@ -25,6 +25,8 @@ jobs:
         uses: actions/checkout@v4
       - name: Configure Pages
         uses: actions/configure-pages@v5
+      - name: Install US reading audio
+        run: python3 pronunciation/install.py dist
       - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:
